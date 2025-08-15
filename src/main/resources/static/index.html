@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SSE 测试页面</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        .container {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+        .card {
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            padding: 15px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        .form-group {
+            margin-bottom: 15px;
+        }
+        label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: bold;
+        }
+        input, button {
+            padding: 8px;
+            border-radius: 4px;
+            border: 1px solid #ddd;
+        }
+        button {
+            background-color: #4CAF50;
+            color: white;
+            border: none;
+            cursor: pointer;
+            transition: background-color 0.3s;
+        }
+        button:hover {
+            background-color: #45a049;
+        }
+        #messageLog {
+            height: 300px;
+            overflow-y: auto;
+            border: 1px solid #ddd;
+            padding: 10px;
+            background-color: #f9f9f9;
+        }
+        .message {
+            margin-bottom: 8px;
+            padding: 8px;
+            border-radius: 4px;
+        }
+        .connect {
+            background-color: #e8f5e9;
+            border-left: 4px solid #4CAF50;
+        }
+        .broadcast {
+            background-color: #fff8e1;
+            border-left: 4px solid #ffc107;
+        }
+        .message-direct {
+            background-color: #e3f2fd;
+            border-left: 4px solid #2196F3;
+        }
+        .error {
+            background-color: #ffebee;
+            border-left: 4px solid #f44336;
+        }
+        .status {
+            font-weight: bold;
+            margin-bottom: 10px;
+        }
+        .connected {
+            color: #4CAF50;
+        }
+        .disconnected {
+            color: #f44336;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>SSE 长连接测试</h1>
+
+        <div class="card">
+            <div class="status disconnected" id="connectionStatus">状态: 未连接</div>
+            <div class="form-group">
+                <label for="clientId">客户端ID:</label>
+                <input type="text" id="clientId" value="client-" placeholder="输入客户端ID">
+            </div>
+            <button id="connectBtn">连接</button>
+            <button id="disconnectBtn" disabled>断开连接</button>
+        </div>
+
+        <div class="card">
+            <h2>发送消息</h2>
+            <div class="form-group">
+                <label for="targetClientId">目标客户端ID:</label>
+                <input type="text" id="targetClientId" placeholder="留空则广播给所有客户端">
+            </div>
+            <div class="form-group">
+                <label for="messageInput">消息内容:</label>
+                <input type="text" id="messageInput" placeholder="输入要发送的消息">
+            </div>
+            <button id="sendBtn" disabled>发送消息</button>
+        </div>
+
+        <div class="card">
+            <h2>消息记录</h2>
+            <div id="messageLog"></div>
+        </div>
+    </div>
+
+    <script>
+        // 全局变量
+        let eventSource = null;
+        const connectBtn = document.getElementById('connectBtn');
+        const disconnectBtn = document.getElementById('disconnectBtn');
+        const sendBtn = document.getElementById('sendBtn');
+        const clientIdInput = document.getElementById('clientId');
+        const targetClientIdInput = document.getElementById('targetClientId');
+        const messageInput = document.getElementById('messageInput');
+        const messageLog = document.getElementById('messageLog');
+        const connectionStatus = document.getElementById('connectionStatus');
+
+        // 生成随机客户端ID
+        clientIdInput.value = `client-${Math.floor(Math.random() * 1000)}`;
+
+        // 连接按钮点击事件
+        connectBtn.addEventListener('click', function() {
+            const clientId = clientIdInput.value.trim();
+            if (!clientId) {
+                addMessage('请输入客户端ID', 'error');
+                return;
+            }
+
+            // 如果已经有连接，先关闭
+            if (eventSource) {
+                eventSource.close();
+            }
+
+            // 创建新的SSE连接
+            eventSource = new EventSource(`http://localhost:8080/sse/connect?clientId=${encodeURIComponent(clientId)}`);
+
+            // 连接建立事件
+            eventSource.addEventListener('connect', function(event) {
+                connectionStatus.textContent = `状态: 已连接 (ID: ${clientId})`;
+                connectionStatus.className = 'status connected';
+                connectBtn.disabled = true;
+                disconnectBtn.disabled = false;
+                sendBtn.disabled = false;
+                addMessage(`连接成功: ${event.data}`, 'connect');
+            });
+
+            // 广播消息事件
+            eventSource.addEventListener('broadcast', function(event) {
+                addMessage(`收到广播: ${event.data}`, 'broadcast');
+            });
+
+            // 直接消息事件
+            eventSource.addEventListener('message', function(event) {
+                addMessage(`收到消息: ${event.data}`, 'message-direct');
+            });
+
+            // 错误处理
+            eventSource.onerror = function(error) {
+                addMessage('连接错误或已断开', 'error');
+                disconnectEventSource();
+            };
+        });
+
+        // 断开连接按钮点击事件
+        disconnectBtn.addEventListener('click', function() {
+            disconnectEventSource();
+            addMessage('已手动断开连接', 'error');
+        });
+
+        // 发送消息按钮点击事件
+        sendBtn.addEventListener('click', function() {
+            const message = messageInput.value.trim();
+            if (!message) {
+                addMessage('请输入消息内容', 'error');
+                return;
+            }
+
+            const targetClientId = targetClientIdInput.value.trim();
+            let url;
+            let params;
+
+            if (targetClientId) {
+                // 发送给特定客户端
+                url = '/sse/send';
+                params = `clientId=${encodeURIComponent(targetClientId)}&message=${encodeURIComponent(message)}`;
+            } else {
+                // 广播给所有客户端
+                url = '/sse/broadcast';
+                params = `message=${encodeURIComponent(message)}`;
+            }
+
+            // 发送HTTP POST请求
+            fetch(url, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                },
+                body: params
+            })
+            .then(response => response.text())
+            .then(result => {
+                addMessage(`发送结果: ${result}`, 'message-direct');
+                messageInput.value = '';
+            })
+            .catch(error => {
+                addMessage(`发送失败: ${error}`, 'error');
+            });
+        });
+
+        // 断开SSE连接
+        function disconnectEventSource() {
+            if (eventSource) {
+                eventSource.close();
+                eventSource = null;
+            }
+            connectionStatus.textContent = '状态: 未连接';
+            connectionStatus.className = 'status disconnected';
+            connectBtn.disabled = false;
+            disconnectBtn.disabled = true;
+            sendBtn.disabled = true;
+        }
+
+        // 添加消息到日志
+        function addMessage(message, type) {
+            const messageElement = document.createElement('div');
+            messageElement.className = `message ${type}`;
+            messageElement.textContent = `[${new Date().toLocaleTimeString()}] ${message}`;
+            messageLog.appendChild(messageElement);
+            messageLog.scrollTop = messageLog.scrollHeight;
+        }
+    </script>
+</body>
+</html>
